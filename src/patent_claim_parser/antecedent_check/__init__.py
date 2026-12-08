@@ -6,6 +6,7 @@ from patent_claim_parser.antecedent_check.contracts import (
     ValidationFinding,
     ValidationFindingCode,
     ValidationReport,
+    ValidationRetraction,
 )
 from patent_claim_parser.antecedent_check.service import AntecedentValidator
 
@@ -16,4 +17,5 @@ __all__ = [
     "ValidationFinding",
     "ValidationFindingCode",
     "ValidationReport",
+    "ValidationRetraction",
 ]

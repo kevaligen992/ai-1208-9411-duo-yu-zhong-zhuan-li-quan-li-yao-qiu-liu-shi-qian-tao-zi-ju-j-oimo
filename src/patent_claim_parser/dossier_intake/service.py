@@ -132,6 +132,21 @@ class DossierIntakeManager:
                 )
 
             if stats.status == IntakeSessionStatus.CLOSED_EOF:
+                # A concurrent/retried last packet carries the same EOF payload: replay
+                # the terminal acknowledgement exactly once instead of rejecting it. The
+                # winning attempt is the only one that enqueues and finalizes the EOF.
+                if is_eof and stats.eof_payload_sha256 == digest:
+                    stats.deduplicated_chunks += 1
+                    bp = self._compute_backpressure(stats.buffered_bytes)
+                    return ChunkReceipt(
+                        dossier_id=dossier_id,
+                        seq=stats.eof_seq if stats.eof_seq is not None else effective_seq,
+                        accepted_bytes=0,
+                        buffered_bytes=stats.buffered_bytes,
+                        deduplicated=True,
+                        backpressure=bp,
+                        status=stats.status,
+                    )
                 raise IntakeError(
                     IntakeErrorCode.DOSSIER_CLOSED,
                     f"Dossier '{dossier_id}' has already received EOF",
@@ -174,6 +189,9 @@ class DossierIntakeManager:
             if len(stats.seen_hashes) > 4096:
                 oldest_seq = min(stats.seen_hashes)
                 del stats.seen_hashes[oldest_seq]
+            if is_eof:
+                stats.eof_seq = effective_seq
+                stats.eof_payload_sha256 = digest
 
             bp = self._compute_backpressure(stats.buffered_bytes)
             if bp == BackpressureState.HIGH_WATERMARK:
@@ -294,4 +312,6 @@ class DossierIntakeManager:
             backpressure_events=stats.backpressure_events,
             last_seq=stats.last_seq,
             seen_hashes=dict(stats.seen_hashes),
+            eof_seq=stats.eof_seq,
+            eof_payload_sha256=stats.eof_payload_sha256,
         )

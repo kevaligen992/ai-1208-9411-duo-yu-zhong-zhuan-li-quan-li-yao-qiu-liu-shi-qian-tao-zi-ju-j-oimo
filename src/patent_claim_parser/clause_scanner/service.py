@@ -7,6 +7,7 @@ from typing import Sequence
 
 from patent_claim_parser.clause_scanner.contracts import (
     ClauseToken,
+    RangeReference,
     ReferenceTarget,
     ScannerConfig,
     ScannerSnapshot,
@@ -63,7 +64,13 @@ _SUBCLAUSE_MARKER_RE = re.compile(
 )
 
 _ROMAN_MARKERS = frozenset({"i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"})
-_RANGE_SEP_RE = re.compile(r"(\d+)\s*(?:to|bis|至|到|から|[〜~\-－])\s*(\d+)", re.IGNORECASE)
+_RANGE_SEP_RE = re.compile(
+    r"(\d+)\s*((?:to|bis|至|到|から|[〜~\-－]))\s*(\d+)",
+    re.IGNORECASE,
+)
+# A forward range wider than this is still preserved as a complete RangeReference
+# descriptor; only its expanded integer list is bounded to protect RAM.
+_MAX_RANGE_EXPANSION = 100_000
 _QUOTE_PAIRS = {'"': '"', "“": "”", "「": "」"}
 
 
@@ -82,24 +89,40 @@ def _parse_reference_numbers(expr: str, language: str) -> ReferenceTarget:
     numbers: list[int] = []
     seen: set[int] = set()
     is_range = False
+    ranges: list[RangeReference] = []
 
     def _add(num: int) -> None:
         if num > 0 and num not in seen:
             seen.add(num)
             numbers.append(num)
 
-    remaining = expr
     for m in _RANGE_SEP_RE.finditer(expr):
         lo = int(m.group(1))
-        hi = int(m.group(2))
+        separator = m.group(2) or ""
+        hi = int(m.group(3))
         is_range = True
-        if lo <= hi and (hi - lo) <= 64:
+        reversed_range = lo > hi
+        ranges.append(
+            RangeReference(
+                start=lo,
+                end=hi,
+                separator=separator,
+                reversed=reversed_range,
+            )
+        )
+        if reversed_range:
+            # A reversed (start > end) range is malformed: keep both endpoints for
+            # locatability; the FSM isolates the owning claim instead of expanding it.
+            _add(lo)
+            _add(hi)
+        elif hi - lo <= _MAX_RANGE_EXPANSION:
+            # Long forward ranges are preserved complete: every member is retained.
             for val in range(lo, hi + 1):
                 _add(val)
         else:
             _add(lo)
             _add(hi)
-    remaining = _RANGE_SEP_RE.sub(" ", remaining)
+    remaining = _RANGE_SEP_RE.sub(" ", expr)
     for num_str in re.findall(r"\d+", remaining):
         _add(int(num_str))
 
@@ -108,6 +131,7 @@ def _parse_reference_numbers(expr: str, language: str) -> ReferenceTarget:
         is_multiple=(len(numbers) > 1 or is_range),
         is_range=is_range,
         language=language,
+        ranges=tuple(ranges),
     )
 
 

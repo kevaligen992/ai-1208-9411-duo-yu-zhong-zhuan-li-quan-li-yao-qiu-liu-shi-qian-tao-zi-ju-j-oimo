@@ -111,3 +111,5 @@ class DossierStreamStats:
     backpressure_events: int = 0
     last_seq: int = -1
     seen_hashes: dict[int, str] = field(default_factory=dict)
+    eof_seq: int | None = None
+    eof_payload_sha256: str | None = None

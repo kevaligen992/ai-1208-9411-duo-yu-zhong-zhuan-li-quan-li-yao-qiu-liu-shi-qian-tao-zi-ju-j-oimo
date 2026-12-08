@@ -10,6 +10,7 @@ from patent_claim_parser.antecedent_check.contracts import (
     ValidationFinding,
     ValidationFindingCode,
     ValidationReport,
+    ValidationRetraction,
 )
 from patent_claim_parser.dependency_fsm.contracts import ClaimKind, ClaimNode
 from patent_claim_parser.malformed_claims.contracts import (
@@ -133,6 +134,7 @@ class AntecedentValidator:
         self._emitted_claims: list[ClaimNode] = []
         self._findings: list[ValidationFinding] = []
         self._recorded_keys: set[tuple[int, str, int | None, str]] = set()
+        self._retractions: list[ValidationRetraction] = []
         self._finalized = False
 
     @property
@@ -142,6 +144,44 @@ class AntecedentValidator:
     @property
     def rule(self) -> JurisdictionRuleVersion:
         return self._rule
+
+    def attach_boundary_retractions(self, retractions: object) -> None:
+        """Record boundary retractions produced by the FSM so the final report can
+        state which reference conclusions were withdrawn when a boundary was overturned."""
+        for raw in retractions or ():
+            item = ValidationRetraction(
+                boundary_revision=int(getattr(raw, "revision", 0) or 0),
+                claim_number=int(getattr(raw, "candidate_claim_number", 0) or 0),
+                merged_into_claim=int(getattr(raw, "merged_into_claim", 0) or 0),
+                reason=str(getattr(raw, "reason", "")),
+                withdrawn_referenced_claims=tuple(
+                    int(n) for n in getattr(raw, "withdrawn_referenced_claims", ())
+                ),
+            )
+            if item not in self._retractions:
+                self._retractions.append(item)
+
+    def retract_boundary(self, boundary_revision: int, reason: str = "") -> ValidationRetraction | None:
+        """Withdraw findings emitted for a tentative boundary revision.
+
+        Used by streaming consumers that submitted provisional claims early: findings
+        tagged with the revision are removed from the report and the withdrawal is logged.
+        """
+        removed = [f for f in self._findings if f.boundary_revision == boundary_revision]
+        if removed:
+            self._findings = [f for f in self._findings if f.boundary_revision != boundary_revision]
+        retraction = ValidationRetraction(
+            boundary_revision=boundary_revision,
+            claim_number=removed[0].claim_number if removed else 0,
+            merged_into_claim=0,
+            reason=reason or "BOUNDARY_RETRACTED",
+            withdrawn_referenced_claims=tuple(
+                {f.referenced_claim for f in removed if f.referenced_claim is not None}
+            ),
+        )
+        if retraction not in self._retractions:
+            self._retractions.append(retraction)
+        return retraction
 
     def submit_claim(self, claim: ClaimNode) -> EarlyEmitStep:
         """Register a newly parsed claim and optionally emit it immediately under EARLY_EMIT."""
@@ -230,6 +270,7 @@ class AntecedentValidator:
             emitted_claim_numbers=tuple(c.claim_number for c in self._emitted_claims),
             findings=tuple(self._findings),
             dependency_order=tuple(dep_order),
+            retractions=tuple(self._retractions),
         )
 
     def _run_full_validation(self) -> None:

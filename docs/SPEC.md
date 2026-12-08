@@ -49,6 +49,27 @@ Each jurisdiction (`CNIPA`, `USPTO`, `EPO`, `JPO`) stores an immutable revisione
 - `MULTI_DEP_CHAIN_FORBIDDEN`: Multiple-dependent claim references another multiple-dependent claim under a strict jurisdiction.
 - `MISSING_ANTECEDENT_BASIS`: Definite back-reference term not introduced in the claim or its ancestor chain.
 - `STALE_RULE_VERSION`: Active dossier rule version was superseded by a jurisdiction update.
+- `DUPLICATE_CLAIM_NUMBER`: A claim header repeats a number already accepted in the dossier.
+- `STRAY_CLOSE_PAREN`: A closing parenthesis has no matching open group.
+- `REVERSED_RANGE` (alias key `INVALID_RANGE`): A reference range was written with its lower bound greater than its upper bound (e.g. `权利要求10至2`). The owning claim is isolated and the stream resyncs at the next valid claim boundary; subsequent claims are reviewed normally.
+
+## Tentative Boundary & Retraction Contract
+
+A claim-shaped line-start number (`2.`, `Claim 2.`, `权利要求2`, `請求項2`, `Anspruch 2`) encountered while a parenthesis group opened on an earlier line is still open is ambiguous: it may be a new claim header or a numbered item inside the parenthetical. The parser therefore:
+
+1. Opens a **tentative boundary** (`BoundaryDecision.status = TENTATIVE`) with a monotonic `revision`, exact `header_span`/`span`, the enclosing claim number, and the enclosing parenthesis span. The provisional candidate is visible immediately through `PatentDependencyFSM.snapshot_tentative_claims()` and the runtime chunk acknowledgement's `boundary_events` (`TENTATIVE_CREATED`).
+2. Resolves the decision from later tokens:
+   - If the enclosing parenthesis closes, every tentative segment in that region is merged into the parenthesis node as a numbered `SubClauseNode` (label = the candidate number), the decision becomes `OVERTURNED`, and a `BoundaryRetraction` records `withdrawn_referenced_claims` and `withdrawn_reference_spans` — the reference conclusions attached to the discarded boundary. The enclosing claim resumes and is finalized at the next real header.
+   - If EOF arrives with the group still open, the enclosing claim is quarantined as `UNCLOSED_SUBCLAUSE` with resync recovery anchored at the tentative number, and the last candidate is promoted through normal EOF finalization (`CONFIRMED` or `TRUNCATED_EOF_CLAIM`).
+3. The final `ClaimTreeResult` carries `boundary_decisions` and `retractions`; `ValidationReport.retractions` mirrors the withdrawn conclusions. Because all arbitration is driven by the token stream (never by chunk boundaries), every split partition yields byte-identical tree/quarantine/ledger output and every span satisfies the dual-offset slice invariant.
+
+## Range Reference Contract
+
+`ReferenceTarget.ranges` carries one `RangeReference(start, end, separator, reversed)` per numeric range. Forward ranges are preserved complete: `claim_numbers` expands every member (no truncation for long ranges; only an extreme safety bound of 100 000 members limits expansion while the descriptor keeps exact endpoints). A reversed range is flagged `reversed=True` / `ReferenceTarget.has_reversed_range` and triggers `REVERSED_RANGE` isolation of the owning claim rather than graph validation of the inverted endpoints.
+
+## Terminal EOF Retry Contract
+
+The final (EOF) packet is idempotent under concurrent retries. Sequence deduplication by `(seq, sha256)` and content-based EOF replay (`DossierStreamStats.eof_payload_sha256`) ensure that identical concurrent/retried last packets are acknowledged as duplicates while exactly one attempt enqueues, finalizes the pipeline, and commits the claim tree. The runtime serializes per-dossier processing on its pipeline lock and `PatentRepository.commit_claim_tree` enforces the `(idempotency_key, payload_hash)` contract, so `claim_commits` contains exactly one row per terminal commit and all retries return the same committed record (`replayed=True` on replays).
 
 ## Persistence & Concurrency Contracts
 

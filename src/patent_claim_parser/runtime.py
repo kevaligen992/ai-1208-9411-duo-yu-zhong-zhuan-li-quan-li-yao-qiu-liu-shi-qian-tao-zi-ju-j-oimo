@@ -217,6 +217,7 @@ class PatentParserRuntime:
 
             drained = self._intake.drain_chunks(dossier_id=dossier_id, max_chunks=64)
             newly_emitted_claims: list[int] = []
+            boundary_events: list[dict[str, object]] = []
             for item in drained:
                 step = pipeline.decoder.feed(item.payload, is_eof=item.is_eof)
                 tokens = pipeline.scanner.feed(step.chars, is_eof=item.is_eof)
@@ -225,8 +226,12 @@ class PatentParserRuntime:
                     emit_step = pipeline.validator.submit_claim(claim)
                     for emitted in emit_step.newly_emitted:
                         newly_emitted_claims.append(emitted.claim_number)
+                for event in pipeline.fsm.drain_boundary_events():
+                    boundary_events.append(event.to_dict())
                 if item.is_eof:
                     pipeline.completed = True
+                    _, fsm_retractions = pipeline.fsm.boundary_ledger()
+                    pipeline.validator.attach_boundary_retractions(fsm_retractions)
                     pipeline.last_validation = pipeline.validator.finalize()
 
             status = "COMPLETED" if pipeline.completed else "STREAMING"
@@ -269,6 +274,7 @@ class PatentParserRuntime:
                 "backpressure": receipt.backpressure.value,
                 "status": status,
                 "newly_emitted_claims": newly_emitted_claims,
+                "boundary_events": boundary_events,
                 "checkpoint": checkpoint.to_dict(),
                 "commit": commit_dict,
             }
@@ -278,6 +284,7 @@ class PatentParserRuntime:
         pipeline = self._get_pipeline(dossier_id)
         with pipeline.lock:
             tree: ClaimTreeResult = pipeline.fsm.build_tree()
+            tree_dict = tree.to_dict()
             validation = (
                 pipeline.last_validation
                 if pipeline.last_validation is not None
@@ -294,7 +301,12 @@ class PatentParserRuntime:
                 "invalidated": pipeline.invalidated,
                 "completed": pipeline.completed,
                 "bom_detected": pipeline.decoder.bom_detected,
-                "tree": tree.to_dict(),
+                "tree": tree_dict,
+                "boundary_decisions": tree_dict["boundary_decisions"],
+                "retractions": tree_dict["retractions"],
+                "tentative_claims": [
+                    node.to_dict() for node in pipeline.fsm.snapshot_tentative_claims()
+                ],
                 "validation": validation.to_dict() if validation is not None else None,
                 "quarantine": quarantine.to_dict(),
                 "checkpoint": checkpoint.to_dict() if checkpoint is not None else None,
@@ -413,6 +425,64 @@ class PatentParserRuntime:
         rule = self._repo.get_jurisdiction_rule("CNIPA")
         report = self._evaluator.run_multilingual_fuzz(cases=cases, seed=seed, rule=rule)
         return report.to_dict()
+
+    def run_fault_replay(self, seed: int = 2611) -> dict[str, object]:
+        """Replay the deterministic specification edge-case corpus."""
+        return self._evaluator.run_fault_replay(seed=seed)
+
+    def parse_text(
+        self,
+        text: str,
+        jurisdiction: str = "CNIPA",
+        emit_policy: str = "FULL_CLAIM_SET",
+        split: str = "whole",
+    ) -> dict[str, object]:
+        """Parse a single in-memory multilingual text through the full pipeline.
+
+        `split` selects the chunk partition used to prove streaming invariance:
+        ``whole``, ``1byte``, ``7byte``, or ``random`` (deterministic).
+        """
+        import random as _random
+
+        rule = self._repo.get_jurisdiction_rule(jurisdiction)
+        raw = text.encode("utf-8")
+        if split == "whole":
+            chunks = [raw]
+        elif split == "1byte":
+            chunks = [raw[i : i + 1] for i in range(len(raw))]
+        elif split == "7byte":
+            chunks = [raw[i : i + 7] for i in range(0, len(raw), 7)]
+        elif split == "random":
+            rng = _random.Random(2611)
+            chunks = []
+            pos = 0
+            while pos < len(raw):
+                size = rng.randint(1, 13)
+                chunks.append(raw[pos : pos + size])
+                pos += size
+        else:
+            raise ValueError(f"unsupported split mode: {split}")
+
+        tree, validation, quarantine, bom, decoded = self._evaluator.run_pipeline_on_chunks(
+            chunks=chunks,
+            rule=rule,
+            policy=EmitPolicy(emit_policy.upper()),
+            dossier_id=f"parse-{jurisdiction.lower()}",
+        )
+        offset_check = self._evaluator.verify_offsets(raw, decoded, tree)
+        return {
+            "jurisdiction": rule.jurisdiction,
+            "split": split,
+            "bom_detected": bom,
+            "tree": tree.to_dict(),
+            "validation": validation.to_dict(),
+            "quarantine": quarantine.to_dict(),
+            "offset_check": {
+                "spans_checked": offset_check.spans_checked,
+                "passed": offset_check.passed,
+                "mismatches": list(offset_check.mismatches),
+            },
+        }
 
     def _get_pipeline(self, dossier_id: str) -> _DossierPipeline:
         with self._lock:

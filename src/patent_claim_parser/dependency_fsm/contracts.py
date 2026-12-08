@@ -25,6 +25,98 @@ class FsmState(str, Enum):
     FINALIZED = "FINALIZED"
 
 
+class BoundaryStatus(str, Enum):
+    """Lifecycle status of a tentative line-start number inside an open parenthesis."""
+
+    TENTATIVE = "TENTATIVE"
+    CONFIRMED = "CONFIRMED"
+    OVERTURNED = "OVERTURNED"
+
+
+class BoundaryEventType(str, Enum):
+    """Streaming boundary ledger events drained by the runtime after each chunk step."""
+
+    TENTATIVE_CREATED = "TENTATIVE_CREATED"
+    BOUNDARY_CONFIRMED = "BOUNDARY_CONFIRMED"
+    BOUNDARY_RETRACTED = "BOUNDARY_RETRACTED"
+
+
+@dataclass(frozen=True)
+class BoundaryRetraction:
+    """Withdrawal of a tentative claim boundary and every reference conclusion attached to it."""
+
+    revision: int
+    candidate_claim_number: int
+    merged_into_claim: int
+    reason: str
+    span: TextSpan
+    header_span: TextSpan
+    embedded_label: str
+    withdrawn_referenced_claims: tuple[int, ...] = ()
+    withdrawn_reference_spans: tuple[TextSpan, ...] = ()
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "revision": self.revision,
+            "candidate_claim_number": self.candidate_claim_number,
+            "merged_into_claim": self.merged_into_claim,
+            "reason": self.reason,
+            "span": self.span.to_dict(),
+            "header_span": self.header_span.to_dict(),
+            "embedded_label": self.embedded_label,
+            "withdrawn_referenced_claims": list(self.withdrawn_referenced_claims),
+            "withdrawn_reference_spans": [s.to_dict() for s in self.withdrawn_reference_spans],
+        }
+
+
+@dataclass(frozen=True)
+class BoundaryDecision:
+    """A tentative claim-boundary decision with its later confirmation or overturn."""
+
+    revision: int
+    candidate_claim_number: int
+    status: BoundaryStatus
+    reason: str
+    header_span: TextSpan
+    span: TextSpan
+    enclosing_claim_number: int | None
+    parenthesis_span: TextSpan | None
+    retraction: BoundaryRetraction | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "revision": self.revision,
+            "candidate_claim_number": self.candidate_claim_number,
+            "status": self.status.value,
+            "reason": self.reason,
+            "header_span": self.header_span.to_dict(),
+            "span": self.span.to_dict(),
+            "enclosing_claim_number": self.enclosing_claim_number,
+            "parenthesis_span": (
+                self.parenthesis_span.to_dict() if self.parenthesis_span is not None else None
+            ),
+            "retraction": self.retraction.to_dict() if self.retraction is not None else None,
+        }
+
+
+@dataclass(frozen=True)
+class BoundaryEvent:
+    """Incremental notification of a boundary decision lifecycle change."""
+
+    type: BoundaryEventType
+    revision: int
+    decision: BoundaryDecision | None = None
+    retraction: BoundaryRetraction | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "type": self.type.value,
+            "revision": self.revision,
+            "decision": self.decision.to_dict() if self.decision is not None else None,
+            "retraction": self.retraction.to_dict() if self.retraction is not None else None,
+        }
+
+
 @dataclass(frozen=True)
 class SubClauseNode:
     """Nested enumerated or parenthetical sub-clause inside a patent claim."""
@@ -92,6 +184,8 @@ class ClaimTreeResult:
     independent_claim_numbers: tuple[int, ...]
     children_map: dict[int, tuple[int, ...]]
     max_observed_depth: int
+    boundary_decisions: tuple[BoundaryDecision, ...] = ()
+    retractions: tuple[BoundaryRetraction, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -102,4 +196,6 @@ class ClaimTreeResult:
             "independent_claim_numbers": list(self.independent_claim_numbers),
             "children_map": {str(k): list(v) for k, v in self.children_map.items()},
             "max_observed_depth": self.max_observed_depth,
+            "boundary_decisions": [d.to_dict() for d in self.boundary_decisions],
+            "retractions": [r.to_dict() for r in self.retractions],
         }

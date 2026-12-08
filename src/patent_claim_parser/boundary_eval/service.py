@@ -18,6 +18,7 @@ from patent_claim_parser.boundary_eval.contracts import (
     OffsetCheckResult,
     SplitEquivalenceReport,
 )
+from patent_claim_parser.clause_scanner.contracts import TokenKind
 from patent_claim_parser.clause_scanner.service import IncrementalClauseScanner
 from patent_claim_parser.dependency_fsm.contracts import ClaimTreeResult, SubClauseNode
 from patent_claim_parser.dependency_fsm.service import PatentDependencyFSM
@@ -126,6 +127,8 @@ class BoundaryEvaluator:
                     validator.submit_claim(claim)
 
         tree = fsm.build_tree()
+        _, fsm_retractions = fsm.boundary_ledger()
+        validator.attach_boundary_retractions(fsm_retractions)
         validation = validator.finalize()
         quarantine = bay.report()
         return tree, validation, quarantine, decoder.bom_detected, "".join(decoded_chars)
@@ -352,6 +355,306 @@ class BoundaryEvaluator:
             counts_by_code=dict(counts),
             sample_failures=tuple(failures),
         )
+
+    def run_fault_replay(self, seed: int = 2611) -> dict[str, object]:
+        """Replay the specification's adversarial boundary/range/EOF scenarios.
+
+        Each case is deterministic and asserts the externally visible contract:
+        tentative boundaries are overturned with retracted reference conclusions,
+        long ranges stay complete, reversed ranges isolate only the bad claim,
+        arbitrary splits keep tree + dual offsets identical, and concurrent EOF
+        retries take effect exactly once.
+        """
+        import tempfile
+        import threading
+
+        cases: list[dict[str, object]] = []
+
+        def record(case_id: str, category: str, passed: bool, detail: str, **evidence: object) -> None:
+            entry: dict[str, object] = {
+                "id": case_id,
+                "category": category,
+                "passed": bool(passed),
+                "detail": detail,
+            }
+            entry.update(evidence)
+            cases.append(entry)
+
+        def parse(text: str):
+            raw = text.encode("utf-8")
+            tree, validation, quarantine, bom, decoded = self.run_pipeline_on_chunks(
+                [raw], rule=self._rule, dossier_id=f"replay-{case_id_holder['id']}"
+            )
+            return raw, tree, validation, quarantine, decoded
+
+        case_id_holder = {"id": "case"}
+
+        # 1. Chinese ambiguous line numbers inside an open parenthesis, later closed.
+        zh_text = (
+            "1. 一种多语专利审查装置，包括：(接收分段送审的文本\n"
+            "2. 根据权利要求1所述的子句树生成步骤\n"
+            "3. 输出可定位原文的子句树\n"
+            ")\n"
+            "2. 如权利要求1所述的审查装置，其特征在于，还包括边界撤回模块。\n"
+        )
+        case_id_holder["id"] = "zh-overturned"
+        raw, tree, validation, quarantine, decoded = parse(zh_text)
+        eq = self.verify_split_equivalence(raw, rule=self._rule, seed=seed, random_trials=4)
+        c1_children = tree.claims[0].sub_clauses if tree.claims else ()
+        paren_node = next((n for n in c1_children if n.is_parenthetical), None)
+        embedded_labels = [c.label for c in paren_node.children] if paren_node else []
+        retracted_refs = [
+            n for r in tree.retractions for n in r.withdrawn_referenced_claims
+        ]
+        ok = (
+            [c.claim_number for c in tree.claims] == [1, 2]
+            and tree.claims[1].referenced_claims == (1,)
+            and embedded_labels == ["2", "3"]
+            and len(tree.retractions) == 2
+            and retracted_refs == [1]
+            and quarantine.total_records == 0
+            and validation.is_valid
+            and eq.passed
+        )
+        record(
+            "zh-ambiguous-boundary-overturned",
+            "tentative_boundary_retraction",
+            ok,
+            "embedded numbers merged into parenthesis and reference conclusion retracted"
+            if ok
+            else f"claims={[c.claim_number for c in tree.claims]} labels={embedded_labels} "
+            f"retractions={len(tree.retractions)} quar={quarantine.counts_by_code} eq={eq.mismatches[:1]}",
+            claims=[c.claim_number for c in tree.claims],
+            embedded_labels=embedded_labels,
+            retractions=[r.to_dict() for r in tree.retractions],
+            equivalence_passed=eq.passed,
+        )
+
+        # 2. Same ambiguity but the parenthesis never closes: historical resync outcome.
+        en_text = (
+            "1. Apparatus with (unclosed parenthetical clause\n"
+            "2. Independent sensor with a lens.\n"
+        )
+        case_id_holder["id"] = "en-never-closed"
+        raw, tree, validation, quarantine, decoded = parse(en_text)
+        ok = (
+            [c.claim_number for c in tree.claims] == [2]
+            and quarantine.counts_by_code.get("UNCLOSED_SUBCLAUSE") == 1
+            and quarantine.resync_state.resync_recoveries == 1
+            and quarantine.records[0].resync_recovered
+        )
+        record(
+            "ambiguous-boundary-eof-upholds-resync",
+            "tentative_boundary_confirmed",
+            ok,
+            "unclosed group quarantined owner; line-start claim recovers as claim 2"
+            if ok
+            else f"claims={[c.claim_number for c in tree.claims]} counts={quarantine.counts_by_code}",
+            claims=[c.claim_number for c in tree.claims],
+            quarantine_counts=quarantine.counts_by_code,
+        )
+
+        # 3. Reversed range isolates only the bad claim and review continues.
+        rev_text = (
+            "1. 一种基础装置，包括传感器。\n"
+            "2. 如权利要求10至2所述的装置，包括错误范围。\n"
+            "3. 如权利要求1所述的装置，包括控制器。\n"
+        )
+        case_id_holder["id"] = "reversed-range"
+        raw, tree, validation, quarantine, decoded = parse(rev_text)
+        ok = (
+            [c.claim_number for c in tree.claims] == [1, 3]
+            and quarantine.counts_by_code.get("REVERSED_RANGE", 0) == 1
+            and quarantine.resync_state.resync_recoveries == 1
+            and tree.claims[1].referenced_claims == (1,)
+            and not any(f.code.value in ("FORWARD_REFERENCE", "DANGLING_REFERENCE", "CYCLIC_DEPENDENCY")
+                        and f.claim_number == 2 for f in validation.findings)
+        )
+        record(
+            "reversed-range-isolated-continue",
+            "reversed_range_quarantine",
+            ok,
+            "reversed-range claim 2 quarantined; claims 1 and 3 parsed and validated"
+            if ok
+            else f"claims={[c.claim_number for c in tree.claims]} counts={quarantine.counts_by_code}",
+            claims=[c.claim_number for c in tree.claims],
+            quarantine_counts=quarantine.counts_by_code,
+        )
+
+        # 4. Long forward range is preserved complete (beyond the old 64-member cap).
+        long_text = "1. 一种基础装置。\n2. 如权利要求1至120所述的装置。\n"
+        case_id_holder["id"] = "long-range"
+        raw = long_text.encode("utf-8")
+        decoder = IncrementalOffsetDecoder()
+        scanner = IncrementalClauseScanner()
+        step = decoder.feed(raw, is_eof=True)
+        tokens = scanner.feed(step.chars, is_eof=True)
+        ref_tokens = [t for t in tokens if t.kind == TokenKind.REF_PHRASE]
+        target = ref_tokens[0].reference if ref_tokens else None
+        ranges = list(target.ranges) if target else []
+        ok = (
+            target is not None
+            and len(target.claim_numbers) == 120
+            and target.claim_numbers[0] == 1
+            and target.claim_numbers[-1] == 120
+            and ranges
+            and ranges[0].start == 1
+            and ranges[0].end == 120
+            and not ranges[0].reversed
+        )
+        record(
+            "long-range-preserved-complete",
+            "long_range_completeness",
+            ok,
+            "range 1..120 retained as descriptor and full member list"
+            if ok
+            else f"target={target}",
+            member_count=len(target.claim_numbers) if target else 0,
+            ranges=[r.to_dict() for r in ranges],
+        )
+
+        # 5. Multilingual ambiguous overturn (English / Japanese / German).
+        ml_cases = [
+            (
+                "en",
+                "1. A review apparatus comprising: (receiving segmented text\n"
+                "2. building a clause tree locatable to the source\n"
+                ")\n"
+                "2. The apparatus according to claim 1, further comprising a retraction module.\n",
+            ),
+            (
+                "ja",
+                "請求項1 審査装置であって、(分割送审テキストを受け取り\n"
+                "2. 原文を特定できる子句木を構築し\n"
+                ")\n"
+                "請求項2 請求項1に記載の審査装置であって、撤回モジュールを備える。\n",
+            ),
+            (
+                "de",
+                "Anspruch 1. Eine Prüfvorrichtung mit: (empfangene Segmenttexte\n"
+                "2. einen auf den Originaltext verweisenden Klauselbaum\n"
+                ")\n"
+                "Anspruch 2. Vorrichtung nach Anspruch 1, mit einem Rückzugsmodul.\n",
+            ),
+        ]
+        for lang, text in ml_cases:
+            case_id_holder["id"] = f"ml-{lang}"
+            raw, tree, validation, quarantine, decoded = parse(text)
+            eq = self.verify_split_equivalence(raw, rule=self._rule, seed=seed + len(lang), random_trials=3)
+            nums = [c.claim_number for c in tree.claims]
+            ok = nums == [1, 2] and len(tree.retractions) >= 1 and eq.passed and quarantine.total_records == 0
+            record(
+                f"multilingual-ambiguous-overturned-{lang}",
+                "tentative_boundary_retraction",
+                ok,
+                f"{lang} ambiguous parenthetical boundary overturned with retraction"
+                if ok
+                else f"{lang} nums={nums} retractions={len(tree.retractions)} eq={eq.mismatches[:1]} quar={quarantine.counts_by_code}",
+                language=lang,
+                claims=nums,
+                retractions=len(tree.retractions),
+                equivalence_passed=eq.passed,
+            )
+
+        # 6. Concurrent identical retries of the final EOF packet take effect once.
+        conc_ok, conc_detail, conc_evidence = self._replay_concurrent_eof()
+        record(
+            "concurrent-last-packet-retry-once",
+            "eof_concurrency_idempotency",
+            conc_ok,
+            conc_detail,
+            **conc_evidence,
+        )
+
+        passed = sum(1 for c in cases if c["passed"])
+        return {
+            "seed": seed,
+            "total_cases": len(cases),
+            "passed_cases": passed,
+            "failed_cases": len(cases) - passed,
+            "all_passed": passed == len(cases),
+            "cases": cases,
+        }
+
+    @staticmethod
+    def _replay_concurrent_eof() -> tuple[bool, str, dict[str, object]]:
+        import tempfile
+        import threading
+
+        from patent_claim_parser.runtime import PatentParserRuntime
+
+        with tempfile.TemporaryDirectory(prefix="fault-replay-eof-") as tmp:
+            rt = PatentParserRuntime(data_dir=tmp)
+            try:
+                rt.create_dossier("REPLAY-EOF", jurisdiction="CNIPA")
+                body = (
+                    "1. 一种固态电池装置，包括壳体和传感器。\n"
+                    "2. 如权利要求1所述的装置，包括控制器。\n"
+                ).encode("utf-8")
+                cut = len(body) // 2
+                head, last = body[:cut], body[cut:]
+                rt.ingest_chunk("REPLAY-EOF", head, seq=0, is_eof=False)
+                n = 10
+                outcomes: list[dict[str, object]] = []
+                errors: list[str] = []
+                barrier = threading.Barrier(n)
+
+                def worker(i: int) -> None:
+                    barrier.wait()
+                    try:
+                        res = rt.ingest_chunk(
+                            "REPLAY-EOF",
+                            last,
+                            seq=1,
+                            is_eof=True,
+                            idempotency_key="replay-eof-key",
+                        )
+                        outcomes.append(
+                            {
+                                "i": i,
+                                "deduplicated": res["deduplicated"],
+                                "commit_replayed": (res.get("commit") or {}).get("replayed"),
+                            }
+                        )
+                    except Exception as exc:  # noqa: BLE001 - replay must tolerate retries
+                        errors.append(f"{type(exc).__name__}: {exc}")
+
+                threads = [threading.Thread(target=worker, args=(i,)) for i in range(n)]
+                for th in threads:
+                    th.start()
+                for th in threads:
+                    th.join()
+
+                view = rt.get_dossier_claims("REPLAY-EOF")
+                commit_rows = rt.repository._conn.execute(
+                    "SELECT COUNT(*) FROM claim_commits WHERE dossier_id = ?",
+                    ("REPLAY-EOF",),
+                ).fetchone()[0]
+                winners = [o for o in outcomes if o["deduplicated"] is False]
+                ok = (
+                    not errors
+                    and len(outcomes) == n
+                    and len(winners) == 1
+                    and commit_rows == 1
+                    and [c["claim_number"] for c in view["tree"]["claims"]] == [1, 2]
+                    and view["validation"]["is_valid"]
+                )
+                evidence = {
+                    "threads": n,
+                    "responses": len(outcomes),
+                    "errors": errors,
+                    "non_dedup_winners": len(winners),
+                    "commit_rows": int(commit_rows),
+                    "claims": [c["claim_number"] for c in view["tree"]["claims"]],
+                }
+                detail = (
+                    "10 concurrent EOF retries: exactly one effective finalization, one commit row"
+                    if ok
+                    else f"errors={errors} winners={len(winners)} commits={commit_rows}"
+                )
+                return ok, detail, evidence
+            finally:
+                rt.close()
 
     def _run_single_fuzz_case(
         self,

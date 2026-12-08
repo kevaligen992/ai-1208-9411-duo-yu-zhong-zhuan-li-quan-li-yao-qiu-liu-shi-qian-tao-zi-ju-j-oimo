@@ -168,11 +168,19 @@ class MalformedClaimBay:
                 resync_recoveries=self._resync_recoveries,
                 last_anchor_claim=self._last_anchor_claim,
             )
+            counts = dict(self._counts)
+            # Expose the reversed-range fault under both the canonical and the
+            # descriptive INVALID_RANGE alias so downstream consumers can key on either.
+            if counts.get(QuarantineErrorCode.REVERSED_RANGE.value):
+                counts.setdefault(
+                    QuarantineErrorCode.INVALID_RANGE.value,
+                    counts[QuarantineErrorCode.REVERSED_RANGE.value],
+                )
             return QuarantineReport(
                 dossier_id=self._dossier_id,
                 total_records=sum(self._counts.values()),
                 dropped_overflow_records=self._dropped_overflow,
-                counts_by_code=dict(self._counts),
+                counts_by_code=counts,
                 resync_state=state,
                 records=tuple(self._records),
             )

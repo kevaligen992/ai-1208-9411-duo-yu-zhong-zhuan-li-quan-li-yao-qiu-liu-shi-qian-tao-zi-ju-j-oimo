@@ -2,6 +2,7 @@
 
 from patent_claim_parser.clause_scanner.contracts import (
     ClauseToken,
+    RangeReference,
     ReferenceTarget,
     ScannerConfig,
     ScannerSnapshot,
@@ -12,6 +13,7 @@ from patent_claim_parser.clause_scanner.service import IncrementalClauseScanner
 __all__ = [
     "ClauseToken",
     "IncrementalClauseScanner",
+    "RangeReference",
     "ReferenceTarget",
     "ScannerConfig",
     "ScannerSnapshot",

@@ -26,6 +26,24 @@ class TokenKind(str, Enum):
 
 
 @dataclass(frozen=True)
+class RangeReference:
+    """A numeric range expression inside a reference phrase (e.g. ``1至3`` / ``claims 10 to 2``)."""
+
+    start: int
+    end: int
+    separator: str = ""
+    reversed: bool = False
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "start": self.start,
+            "end": self.end,
+            "separator": self.separator,
+            "reversed": self.reversed,
+        }
+
+
+@dataclass(frozen=True)
 class ReferenceTarget:
     """Parsed claim dependency reference targets extracted from a REF_PHRASE token."""
 
@@ -33,6 +51,22 @@ class ReferenceTarget:
     is_multiple: bool
     is_range: bool
     language: str
+    ranges: tuple[RangeReference, ...] = ()
+
+    @property
+    def has_reversed_range(self) -> bool:
+        """True when any range was written with its lower bound greater than its upper bound."""
+        return any(rng.reversed for rng in self.ranges)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "claim_numbers": list(self.claim_numbers),
+            "is_multiple": self.is_multiple,
+            "is_range": self.is_range,
+            "language": self.language,
+            "ranges": [rng.to_dict() for rng in self.ranges],
+            "has_reversed_range": self.has_reversed_range,
+        }
 
 
 @dataclass(frozen=True)
@@ -76,12 +110,7 @@ class ClauseToken:
             data["marker_label"] = self.marker_label
             data["marker_rank"] = self.marker_rank
         if self.reference is not None:
-            data["reference"] = {
-                "claim_numbers": list(self.reference.claim_numbers),
-                "is_multiple": self.reference.is_multiple,
-                "is_range": self.reference.is_range,
-                "language": self.reference.language,
-            }
+            data["reference"] = self.reference.to_dict()
         return data
 
 
