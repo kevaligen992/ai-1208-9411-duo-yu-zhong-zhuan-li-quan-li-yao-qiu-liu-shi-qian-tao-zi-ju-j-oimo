@@ -1,0 +1,13 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "patent-claim-parser"
+version = "1.0.0"
+description = "Multilingual streaming patent claim nested-clause parser with exact byte/codepoint offset restoration"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+patent-claim-parser = "patent_claim_parser.cli:main"

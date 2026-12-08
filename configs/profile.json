@@ -1,0 +1,48 @@
+{
+  "service_name": "patent_claim_parser",
+  "default_jurisdiction": "CNIPA",
+  "intake": {
+    "max_buffer_bytes": 65536,
+    "high_watermark_ratio": 0.8,
+    "max_chunk_bytes": 16384
+  },
+  "parser": {
+    "default_max_nesting_depth": 6,
+    "default_max_claim_bytes": 32768,
+    "emit_policy": "FULL_CLAIM_SET"
+  },
+  "jurisdictions": {
+    "CNIPA": {
+      "version": 1,
+      "allow_multi_dep_on_multi_dep": false,
+      "allow_forward_reference": false,
+      "max_nesting_depth": 6,
+      "require_antecedent_basis": true,
+      "max_claim_bytes": 32768
+    },
+    "USPTO": {
+      "version": 1,
+      "allow_multi_dep_on_multi_dep": false,
+      "allow_forward_reference": false,
+      "max_nesting_depth": 6,
+      "require_antecedent_basis": true,
+      "max_claim_bytes": 32768
+    },
+    "EPO": {
+      "version": 1,
+      "allow_multi_dep_on_multi_dep": true,
+      "allow_forward_reference": false,
+      "max_nesting_depth": 8,
+      "require_antecedent_basis": true,
+      "max_claim_bytes": 49152
+    },
+    "JPO": {
+      "version": 1,
+      "allow_multi_dep_on_multi_dep": false,
+      "allow_forward_reference": false,
+      "max_nesting_depth": 6,
+      "require_antecedent_basis": true,
+      "max_claim_bytes": 32768
+    }
+  }
+}

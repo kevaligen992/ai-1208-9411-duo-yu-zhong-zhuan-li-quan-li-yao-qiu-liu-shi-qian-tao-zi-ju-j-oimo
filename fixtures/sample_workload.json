@@ -1,0 +1,28 @@
+{
+  "dossiers": [
+    {
+      "dossier_id": "CN202610018842.1",
+      "jurisdiction": "CNIPA",
+      "language": "zh",
+      "text": "1. 一种固态电池热管理装置，其特征在于，包括：(a) 复合相变外壳，包含第一导热层和(i) 微通道液冷板；(b) 温度传感器，用于采集所述微通道液冷板的表面温度；以及(c) 控制器。\n2. 如权利要求1所述的固态电池热管理装置，其特征在于，所述控制器根据所述温度传感器的输出调节流速。\n3. 如权利要求1或2所述的固态电池热管理装置，其特征在于，所述复合相变外壳还包括\"双层\"隔热腔。\n"
+    },
+    {
+      "dossier_id": "US18/442910",
+      "jurisdiction": "USPTO",
+      "language": "en",
+      "text": "1. A neural inference accelerator comprising: (a) a systolic tensor core having (i) an accumulation register and (ii) a sparse mask decoder; and (b) a memory controller coupled to the systolic tensor core.\n2. The accelerator according to claim 1, wherein the memory controller prefetches weights for said sparse mask decoder.\n3. The accelerator according to claim 1 or 2, further comprising a voltage regulator connected to the accumulation register.\n"
+    },
+    {
+      "dossier_id": "JP2026-041922",
+      "jurisdiction": "JPO",
+      "language": "ja",
+      "text": "請求項1 光計測装置であって、(a) レーザ発振器と、(b) 受光センサとを備える光計測装置。\n請求項2 請求項1に記載の光計測装置であって、前記受光センサが位相情報を取得する光計測装置。\n"
+    },
+    {
+      "dossier_id": "EP26177041.8",
+      "jurisdiction": "EPO",
+      "language": "de",
+      "text": "Anspruch 1. Eine Hochdruck-Brennstoffzelle mit: (a) einer Kühlplatte, die (i) einen Überdruckkanal aufweist; und (b) einem Drucksensor.\nAnspruch 2. Brennstoffzelle nach Anspruch 1, wobei der genannte Drucksensor den Überdruckkanal überwacht.\nAnspruch 3. Brennstoffzelle nach Anspruch 1 oder 2, wobei die Kühlplatte aus Titan besteht.\n"
+    }
+  ]
+}
